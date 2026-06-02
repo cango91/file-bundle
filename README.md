@@ -1,86 +1,207 @@
-# FileBundle
+# fbundle
 
-![Rust CI](https://github.com/OSAugInt/file-bundle/workflows/Rust%20CI/badge.svg)
+[![Rust CI](https://github.com/cango91/file-bundle/actions/workflows/rust.yml/badge.svg)](https://github.com/cango91/file-bundle/actions/workflows/rust.yml)
+[![codecov](https://codecov.io/gh/cango91/file-bundle/branch/main/graph/badge.svg)](https://codecov.io/gh/cango91/file-bundle)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Rust 2024](https://img.shields.io/badge/rust-2024_edition-orange.svg)
 
-FileBundle is a command-line utility written in Rust that allows you to bundle multiple files into a single output file. It provides flexible options for file selection, output customization, and supports complex patterns for inclusion and exclusion of files.
+**fbundle** bundles a codebase into a single, deterministic, portable snapshot —
+designed for pasting or piping into LLM / agentic workflows.
+
+Point it at a project and it walks the tree (respecting `.gitignore` and skipping
+hidden files by default), reads matching files, and concatenates them into one
+output: a Markdown document with a manifest and fenced code blocks by default, or
+a stream to stdout when piped. Output is **sorted by path and fully
+deterministic**, so two bundles of the same tree are byte-identical and diffable.
+
+> This is the v0.3.0 ground-up rewrite of the original `filebundle`. See
+> [Migrating from v0.2.x](#migrating-from-v02x) if you used the old CLI.
 
 ## Features
 
-- Recursively search directories for files
-- Use patterns to include or exclude files
-- Customize output file name and extension
-- Specify custom separators between files in the bundle
-- Efficient file traversal and pattern matching using the `ignore` crate
-- Parallel processing for improved performance on multi-core systems
+- **Deterministic output** — paths are sorted; two runs of the same tree produce
+  byte-identical bundles, ideal for diffing snapshots over time.
+- **LLM-friendly Markdown format** (default) — a file manifest plus per-file
+  fenced code blocks with language hints, and a rough token estimate.
+- **Pipe-aware** — automatically streams to stdout when piped or redirected; the
+  summary goes to stderr so it never pollutes the pipe.
+- **Respects `.gitignore`/`.ignore` and skips hidden files by default** — you get
+  source, not `.git/`, `target/`, `node_modules/`, or build artifacts. Override
+  with `--no-ignore` / `--hidden`.
+- **No self-reference** — the bundle can never include itself. The tree is walked
+  before any output file exists, and a previous run's bundle in the tree is
+  excluded by file identity (not by path spelling).
+- **Safe file writes** — file output is written atomically (temp file + rename).
+- **Robust file handling** — binary files are detected and skipped with a marker;
+  a configurable `--max-file-size` cap skips (without reading) oversized files.
+- **Glob include/exclude** — multiple `-g` patterns, with `!`-prefixed exclusions.
+- **Legacy `raw` format** retained for scripting, with a customizable separator.
 
 ## Installation
 
-To install FileBundle, you need to have Rust and Cargo installed on your system. If you don't have them installed, you can get them from [rustup.rs](https://rustup.rs/).
-
-Once you have Rust and Cargo, you can install FileBundle by cloning this repository and building it:
+You need Rust and Cargo (the project uses the 2024 edition; Rust 1.85+). Get them
+from [rustup.rs](https://rustup.rs/).
 
 ```bash
-git clone https://github.com/OSAugInt/file-bundle.git
+git clone https://github.com/cango91/file-bundle.git
 cd file-bundle
 cargo build --release
 ```
 
-The compiled binary will be available in `target/release/fbundle`.
+The compiled binary is at `target/release/fbundle`.
 
 ## Usage
 
 ```
-fbundle [OPTIONS] -f <FILE_SEPERATOR> -g <GLOB_PATTERN>...
+fbundle [OPTIONS]
+```
+
+With no arguments, `fbundle` snapshots the current directory (honoring
+`.gitignore`) into `./file_bundle.md`.
+
+### Examples
+
+```bash
+# Snapshot a Rust project (target/, .git/, etc. ignored automatically)
+fbundle -g '**/*.rs'
+
+# Snapshot the whole tree, honoring .gitignore (same as `fbundle -g '**/*'`)
+fbundle
+
+# Pipe a snapshot straight into another tool (streams to stdout)
+fbundle -g 'src/**/*.ts' | pbcopy
+
+# Several languages, with an explicit extra exclusion
+fbundle -g '**/*.{js,ts}' -g '!**/*.min.js'
+
+# Write to a named file in the legacy separator format
+fbundle -g '**/*.py' -o dump.txt --format raw -f '----'
+
+# Include everything, even ignored and hidden files
+fbundle -g '**/*' --no-ignore --hidden
 ```
 
 ### Options
 
-- `-n, --bundle-name <NAME>`: Set the name of the output bundle file (default: 'file_bundle')
-- `-s, --src-dir <DIR>`: Specify the source directory to search for files (default: current directory)
-- `-o, --out-dir <DIR>`: Set the output directory for the bundle file (default: current directory)
-- `-e, --dst-ext <EXT>`: Set the file extension for the output bundle file (default: '.txt')
-- `-f, --file-sep <SEP>`: Specify a custom separator string to use between files in the bundle
-- `-g, --src-globs <PATTERNS>`: Provide one or more patterns to match source files. Use '!' prefix for exclusion patterns. Can be specified multiple times for multiple patterns.
-- `-v, --verbose`: Enable verbose output
+| Flag | Description |
+| --- | --- |
+| `-g, --src-globs <PATTERN>` | Glob(s) selecting files to include; prefix `!` to exclude. Repeatable. Empty = everything. |
+| `-s, --src-dir <DIR>` | Directory to search (default: `.`). |
+| `-o, --out <PATH>` | Write to this exact path; forces file output even when piped. |
+| `--stdout` | Stream to stdout (automatic when piped). Conflicts with `-o`. |
+| `-n, --name <NAME>` | Base name for the output file (default: `file_bundle`). Used only when `-o` is absent. |
+| `-e, --ext <EXT>` | Output file extension (default: from format — `md` or `txt`). Used only when `-o` is absent. |
+| `--out-dir <DIR>` | Directory for the output file (default: `.`). |
+| `--format <FMT>` | `md` (default) or `raw`. |
+| `-f, --sep <SEP>` | Separator between files in `raw` format (default: `----`). `\n` is interpreted as a newline. Ignored for `md`. |
+| `--no-ignore` | Include files normally hidden by `.gitignore`/`.ignore`. |
+| `--hidden` | Include dotfiles and other hidden files. |
+| `--max-file-size <SIZE>` | Skip files larger than this (e.g. `512K`, `2M`; default `1M`). |
+| `--no-markers` | Suppress binary/oversize markers in the output body. |
+| `-v, --verbose` | Print each file as it is processed (to stderr). |
 
-## Examples
+### Output destination rules
 
-1. Bundle all .txt files in the current directory:
-   ```
-   fbundle -f '---' -g '*.txt'
-   ```
+1. `--stdout` given → stream to stdout.
+2. `-o PATH` given → write to `PATH`.
+3. Neither, and stdout is a terminal → write `<out-dir>/<name>.<ext>`.
+4. Neither, and stdout is piped/redirected → stream to stdout.
 
-2. Bundle .rs files, excluding test files, from a specific directory:
-   ```
-   fbundle -s ./src -f '====' -g '**/*.rs' -g '!**/*_test.rs'
-   ```
+## How it works
 
-3. Create a bundle with a custom name and separator:
-   ```
-   fbundle -n 'my_bundle' -f '---FILE---' -g '**/*.md'
-   ```
+1. **Walk** — `src_dir` is traversed with the [`ignore`](https://crates.io/crates/ignore)
+   crate, honoring ignore rules and hidden-file policy, applying your `-g`
+   overrides. Candidate paths are collected and sorted *before* any output file
+   exists. A prior bundle in the tree is dropped by `same-file` identity.
+2. **Read & classify** — files are read in parallel with
+   [`rayon`](https://crates.io/crates/rayon), each classified as text, binary,
+   oversize, or unreadable (oversize files are stat'd, never fully read), then
+   re-sorted by path for determinism.
+3. **Render** — the body is built in `md` or `raw` form, with a manifest and
+   summary stats (file count, total size, estimated tokens).
+4. **Emit** — written atomically to a file, or streamed to stdout; the summary
+   goes to stdout in file mode and stderr in stream mode.
 
-4. Bundle files with multiple include and exclude patterns:
-   ```
-   fbundle -f '----' -g '**/*.{js,ts}' -g '!**/node_modules/**' -g '!**/dist/**'
-   ```
+> The token count is a rough estimate (~chars/4), not an exact tokenization for
+> any specific model.
 
-## How It Works
+## Migrating from v0.2.x
 
-FileBundle recursively searches the specified source directory for files matching the given patterns. It then concatenates the contents of these files into a single output file. Each file in the bundle is preceded by the specified separator string and the file's path relative to the source directory.
+v0.3.0 is a rewrite and **not a drop-in CLI replacement**. Notable changes:
 
-The tool uses the `ignore` crate for efficient file traversal and pattern matching. This allows for complex include/exclude rules similar to `.gitignore` files. The `rayon` crate is used for parallel processing, allowing for efficient bundling on multi-core systems.
+- **Default format is now Markdown** (`md`). Use `--format raw` for the old
+  `<sep> <path>` concatenation.
+- **`-f`/separator is now optional** (defaults to `----`) and only applies to
+  `raw`. The legacy `\n` → newline unescaping is preserved.
+- **Renamed flags:** `--bundle-name` → `--name`, `--dst-ext` → `--ext`,
+  `--out-dir` is unchanged but `-o` is now `--out` (an explicit output *path*),
+  and `--src-globs` stays `-g`.
+- **Ignore rules and hidden files are now respected by default.** The old tool
+  bundled everything; use `--no-ignore --hidden` to restore that behavior.
+- **Self-reference is fixed**, binary/oversize files are now skipped with
+  markers, and piping is a first-class mode.
 
-## Performance Considerations
+## Testing
 
-- FileBundle uses parallel processing for improved performance on multi-core systems.
-- Large files are read entirely into memory, which may impact performance for very large files or on systems with limited RAM.
-- The program collects all matching files before processing, which could be memory-intensive for directories with a vast number of files.
+The suite has **50 tests**: 38 unit tests (in-module) and 12 end-to-end CLI tests
+that drive the compiled binary over temp-dir fixtures.
+
+```bash
+cargo test
+```
+
+Coverage is measured in CI with
+[`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) and uploaded to
+Codecov (see the badge above). To run it locally:
+
+```bash
+cargo install cargo-llvm-cov
+cargo llvm-cov --open   # HTML report
+```
+
+What's covered:
+
+- **Unit:** separator/`\n` handling, path-relativization, byte-size parsing, the
+  CLI definition and conflicts, file classification (text/binary/oversize/
+  unreadable), walk behavior (globs, ignore rules, hidden files, prior-bundle
+  exclusion, deterministic ordering), Markdown/raw rendering and markers, stats/
+  token estimation, target resolution, and atomic writes.
+- **Integration:** default Markdown output, `.gitignore`/hidden behavior,
+  determinism (byte-identical reruns), self-reference safety, stdout streaming
+  (summary kept off the pipe), the `raw` format and separator unescaping, exit
+  codes (no-match → exit 1), and binary/oversize handling.
+
+## Performance
+
+The legacy v0.2.1 walked and wrote files simultaneously in parallel; v0.3.0
+deliberately trades a little raw throughput for **determinism and safety**
+(sorting, a stat-then-read pass, classification, and atomic writes). A rough,
+reproducible comparison ships in [`scripts/bench.sh`](scripts/bench.sh):
+
+```bash
+scripts/bench.sh --files 1500 --runs 5
+```
+
+On a synthetic corpus of ~1,500 small Rust files (~6 MB), a representative run:
+
+| Version | Avg wall time |
+| --- | --- |
+| legacy v0.2.1 (`raw`, unsorted) | ~0.09 s |
+| current v0.3.0 (`md`, sorted, classified) | ~0.13 s |
+
+So v0.3.0 is roughly 1.5× slower on this workload — the cost of deterministic,
+diffable, self-reference-free snapshots. For interactive snapshotting of real
+codebases this difference is negligible. (The script builds the legacy binary
+from a `git worktree` checkout and uses `hyperfine` automatically if installed,
+otherwise a simple timing loop. Numbers vary by machine.)
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+Contributions are welcome! Please open an issue or a pull request. CI runs
+`cargo fmt --check`, `cargo clippy -D warnings`, and the full test suite; the
+release build is blocked unless all of those pass.
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file
+for details.
