@@ -74,7 +74,8 @@ const HELP_NO_IGNORE: &str = "Include files normally hidden by .gitignore and .i
 const HELP_HIDDEN: &str = "Include dotfiles and other hidden files.";
 
 const HELP_MAX_FILE_SIZE: &str = "Skip any file larger than this and leave a marker in its place.
-Accepts suffixes like \"512K\", \"2M\" (default: \"1M\").";
+Accepts suffixes like \"512K\", \"2M\" (default: \"1M\"). Suffixes are decimal
+(K=1000, M=1000000); use Ki/Mi for binary units (e.g. \"1Mi\" = 1048576 bytes).";
 
 const HELP_NO_MARKERS: &str = "Suppress markers (binary or size exceeded) in the output.";
 

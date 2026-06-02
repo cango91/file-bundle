@@ -32,9 +32,13 @@ pub fn compute_stats(rendered: &[Rendered]) -> Stats {
         match &r.content {
             Content::Text(s) => {
                 stats.files += 1;
+                // NB: this is the byte length of the decoded UTF-8 text we
+                // include, not the file's on-disk size. They match for plain
+                // UTF-8 files; the distinction only matters conceptually.
                 stats.total_bytes += s.len() as u64;
                 total_chars += s.chars().count() as u64;
             }
+
             Content::Binary(_) | Content::Oversize(_) | Content::Unreadable(_) => {
                 stats.omitted += 1;
             }
@@ -125,13 +129,15 @@ fn render_md(rendered: &[Rendered], stats: &Stats, root: &Path, no_markers: bool
         match &r.content {
             Content::Text(contents) => {
                 let lang = language_for(&r.path);
-                out.push_str(&format!("```{lang}\n"));
+                let fence = fence_for(contents);
+                out.push_str(&format!("{fence}{lang}\n"));
                 out.push_str(contents);
                 if !contents.ends_with('\n') {
                     out.push('\n');
                 }
-                out.push_str("```\n");
+                out.push_str(&format!("{fence}\n"));
             }
+
             other => {
                 if !no_markers && let Some(marker) = inline_marker(other) {
                     out.push_str(&format!("> {marker}\n"));
@@ -175,54 +181,78 @@ fn rel_root(root: &Path) -> String {
     }
 }
 
+/// Choose a Markdown fence long enough to wrap `contents` without an inner
+/// fenced block prematurely closing it.
+///
+/// CommonMark requires the closing fence to be at least as long as the opener,
+/// and a fenced block can't contain a backtick run as long as its own fence.
+/// We scan for the longest run of leading backticks on any line and open/close
+/// with one more than that (never fewer than 3).
+fn fence_for(contents: &str) -> String {
+    let longest_run = contents
+        .lines()
+        .filter(|l| l.trim_start().starts_with("```"))
+        .map(|l| l.trim_start().chars().take_while(|&c| c == '`').count())
+        .max()
+        .unwrap_or(0);
+    "`".repeat(longest_run.max(2) + 1) // >=3, and always longer than any inner run
+}
+
 /// Map a file extension to a Markdown code-fence language hint.
 fn language_for(path: &Path) -> &'static str {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "rs" => "rust",
-        "py" => "python",
-        "js" | "mjs" | "cjs" => "javascript",
-        "ts" => "typescript",
-        "tsx" => "tsx",
-        "jsx" => "jsx",
-        "go" => "go",
-        "c" | "h" => "c",
-        "cpp" | "cc" | "cxx" | "hpp" | "hh" => "cpp",
-        "java" => "java",
-        "kt" | "kts" => "kotlin",
-        "swift" => "swift",
-        "rb" => "ruby",
-        "php" => "php",
-        "cs" => "csharp",
-        "sh" | "bash" | "zsh" => "bash",
-        "html" | "htm" => "html",
-        "css" => "css",
-        "scss" | "sass" => "scss",
-        "json" => "json",
-        "yaml" | "yml" => "yaml",
-        "toml" => "toml",
-        "xml" => "xml",
-        "md" | "markdown" => "markdown",
-        "sql" => "sql",
-        "lua" => "lua",
-        "r" => "r",
-        "scala" => "scala",
-        "dart" => "dart",
-        "ex" | "exs" => "elixir",
-        "erl" => "erlang",
-        "hs" => "haskell",
-        "clj" | "cljs" => "clojure",
-        "pl" | "pm" => "perl",
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    // Match case-insensitively against canonical (lowercase) extensions
+    // without allocating a lowercased copy per file.
+    let matches = |arm: &str| ext.eq_ignore_ascii_case(arm);
+    match ext {
+        _ if matches("rs") => "rust",
+        _ if matches("py") => "python",
+        _ if matches("js") || matches("mjs") || matches("cjs") => "javascript",
+        _ if matches("ts") => "typescript",
+        _ if matches("tsx") => "tsx",
+        _ if matches("jsx") => "jsx",
+        _ if matches("go") => "go",
+        _ if matches("c") || matches("h") => "c",
+        _ if matches("cpp")
+            || matches("cc")
+            || matches("cxx")
+            || matches("hpp")
+            || matches("hh") =>
+        {
+            "cpp"
+        }
+        _ if matches("java") => "java",
+        _ if matches("kt") || matches("kts") => "kotlin",
+        _ if matches("swift") => "swift",
+        _ if matches("rb") => "ruby",
+        _ if matches("php") => "php",
+        _ if matches("cs") => "csharp",
+        _ if matches("sh") || matches("bash") || matches("zsh") => "bash",
+        _ if matches("html") || matches("htm") => "html",
+        _ if matches("css") => "css",
+        _ if matches("scss") || matches("sass") => "scss",
+        _ if matches("json") => "json",
+        _ if matches("yaml") || matches("yml") => "yaml",
+        _ if matches("toml") => "toml",
+        _ if matches("xml") => "xml",
+        _ if matches("md") || matches("markdown") => "markdown",
+        _ if matches("sql") => "sql",
+        _ if matches("lua") => "lua",
+        _ if matches("r") => "r",
+        _ if matches("scala") => "scala",
+        _ if matches("dart") => "dart",
+        _ if matches("ex") || matches("exs") => "elixir",
+        _ if matches("erl") => "erlang",
+        _ if matches("hs") => "haskell",
+        _ if matches("clj") || matches("cljs") => "clojure",
+        _ if matches("pl") || matches("pm") => "perl",
         _ => "",
     }
 }
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use std::path::PathBuf;
 
@@ -303,6 +333,44 @@ mod tests {
         let stats = compute_stats(&rendered);
         let out = render(&rendered, &stats, root, Format::Markdown, "----", false);
         assert!(out.contains("no newline\n```\n"));
+    }
+
+    #[test]
+    fn fence_for_plain_content_uses_three_backticks() {
+        assert_eq!(fence_for("fn main() {}\n"), "```");
+        assert_eq!(fence_for(""), "```");
+    }
+
+    #[test]
+    fn fence_for_grows_past_inner_fences() {
+        // Content with a 3-backtick block needs a 4-backtick wrapper.
+        let inner = "intro\n```rust\nlet x = 1;\n```\noutro\n";
+        assert_eq!(fence_for(inner), "````");
+
+        // A 4-backtick run inside needs 5 backticks.
+        let deeper = "````\nnested\n````\n";
+        assert_eq!(fence_for(deeper), "`````");
+    }
+
+    #[test]
+    fn fence_for_ignores_inline_backticks() {
+        // Backticks not starting a line (after trim) don't extend the fence.
+        assert_eq!(fence_for("use the `cmd` macro\n"), "```");
+    }
+
+    #[test]
+    fn markdown_wraps_file_with_inner_fence_without_breaking() {
+        let root = Path::new("proj");
+        // A markdown file that itself contains a fenced code block.
+        let body = "# Doc\n\n```rust\nfn x() {}\n```\n";
+        let rendered = vec![text("proj/README.md", body)];
+        let stats = compute_stats(&rendered);
+        let out = render(&rendered, &stats, root, Format::Markdown, "----", false);
+
+        // The outer fence must be longer than the inner 3-backtick run.
+        assert!(out.contains("````markdown\n"));
+        // And the closing fence matches the opener length.
+        assert!(out.contains("```\n````\n"));
     }
 
     #[test]

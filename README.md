@@ -14,7 +14,7 @@ output: a Markdown document with a manifest and fenced code blocks by default, o
 a stream to stdout when piped. Output is **sorted by path and fully
 deterministic**, so two bundles of the same tree are byte-identical and diffable.
 
-> This is the v0.3.0 ground-up rewrite of the original `filebundle`. See
+> This is the v0.3 ground-up rewrite of the original `filebundle`. See
 > [Migrating from v0.2.x](#migrating-from-v02x) if you used the old CLI.
 
 ## Features
@@ -143,7 +143,7 @@ v0.3.0 is a rewrite and **not a drop-in CLI replacement**. Notable changes:
 
 ## Testing
 
-The suite has **50 tests**: 38 unit tests (in-module) and 12 end-to-end CLI tests
+The suite has **54 tests**: 42 unit tests (in-module) and 12 end-to-end CLI tests
 that drive the compiled binary over temp-dir fixtures.
 
 ```bash
@@ -198,10 +198,35 @@ otherwise a simple timing loop. Numbers vary by machine.)
 ## Contributing
 
 Contributions are welcome! Please open an issue or a pull request. CI runs
-`cargo fmt --check`, `cargo clippy -D warnings`, and the full test suite; the
+`cargo fmt --check`, `cargo clippy -- -D warnings`, and the full test suite; the
 release build is blocked unless all of those pass.
+
+## Changelog
+
+### v0.3.1
+
+- **Fixed nested code-fence corruption (the big one).** The Markdown renderer
+  used to wrap every file in a fixed triple-backtick fence, so any bundled file
+  containing its own fenced block (Markdown, READMEs, docs — or fbundle's own
+  output) closed the outer fence early and broke the rest of the document. The
+  renderer now computes a **dynamic fence length** per file: it scans for the
+  longest run of leading backticks and opens/closes with at least one more
+  (always ≥3), per CommonMark. Bundles of source trees full of Markdown now
+  render and parse correctly.
+- **Clarified `--max-file-size` units.** Suffixes are decimal (`K`=1000,
+  `M`=1000000); use `Ki`/`Mi` for binary units (e.g. `1Mi` = 1048576 bytes).
+  The help text now spells this out so `--max-file-size 1M` is unambiguous.
+- **Minor internals:** `language_for` now matches extensions case-insensitively
+  without allocating a lowercased copy per file, and the `total_bytes` stat is
+  documented as "bytes of included decoded text," not on-disk size.
+
+### v0.3.0
+
+- Ground-up rewrite of the original `filebundle`. See
+  [Migrating from v0.2.x](#migrating-from-v02x).
 
 ## License
 
 This project is licensed under the MIT License — see the [LICENSE](LICENSE) file
 for details.
+
