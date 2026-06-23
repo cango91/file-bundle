@@ -49,6 +49,12 @@ pub fn compute_stats(rendered: &[Rendered]) -> Stats {
 }
 
 /// Render the full bundle body in the requested format.
+///
+/// When `line_numbers` is true (the default, unless `--no-line-numbers` is
+/// given), the Markdown format annotates the manifest and each section header
+/// with the absolute, 1-based line range of that file's contents in the bundle
+/// — e.g. `### src/main.rs  (lines 12-15)` — so the single bundled file is
+/// easily searchable/extractable for LLMs. `raw` format is unaffected.
 pub fn render(
     rendered: &[Rendered],
     stats: &Stats,
@@ -56,9 +62,10 @@ pub fn render(
     format: Format,
     sep: &str,
     no_markers: bool,
+    line_numbers: bool,
 ) -> String {
     match format {
-        Format::Markdown => render_md(rendered, stats, root, no_markers),
+        Format::Markdown => render_md(rendered, stats, root, no_markers, line_numbers),
         Format::Raw => render_raw(rendered, root, sep, no_markers),
     }
 }
@@ -99,7 +106,64 @@ fn inline_marker(content: &Content) -> Option<String> {
     }
 }
 
-fn render_md(rendered: &[Rendered], stats: &Stats, root: &Path, no_markers: bool) -> String {
+fn render_md(
+    rendered: &[Rendered],
+    stats: &Stats,
+    root: &Path,
+    no_markers: bool,
+    line_numbers: bool,
+) -> String {
+    // Two-pass scheme for the absolute `(lines X-Y)` range indicator:
+    //
+    // The line range of a file's *contents* (inside its fence) depends on the
+    // line count of the head (header + manifest), which in turn depends only on
+    // the number of rendered entries — never on whether range text is shown,
+    // because the range is always appended inline to a single existing line
+    // (manifest entry and section header). It therefore never adds a newline.
+    //
+    // Pass 1 builds the body *without* ranges, recording the relative
+    // (body-0-based) content line range for each file. We then count the head's
+    // newlines via the same builder used with ranges, and (if requested) rebuild
+    // head+body with `absolute = head_lines + relative`. Because injected text
+    // adds no newlines, the relative ranges stay valid in pass 2.
+
+    // `ranges[i]` = Some((start, end)) for a text file's content lines, 0-based
+    // into the body; None for omitted files.
+    let (body, ranges) = build_body_md(rendered, root, no_markers, None);
+
+    if !line_numbers {
+        // No annotation: head is range-free and unchanged.
+        let head = build_head_md(rendered, stats, root, &[]);
+        return format!("{head}{body}");
+    }
+
+    // Count head newlines using the *with-ranges* head builder so the absolute
+    // offsets line up with the final rendered head.
+    let head = build_head_md(rendered, stats, root, &ranges);
+    let head_lines = count_newlines(&head);
+
+    // Shift relative (0-based) ranges to absolute (1-based) line numbers in the
+    // full document. A relative span [s, e] becomes lines [head_lines + s + 1,
+    // head_lines + e + 1].
+    let abs_ranges: Vec<Option<(usize, usize)>> = ranges
+        .iter()
+        .map(|r| r.map(|(s, e)| (head_lines + s + 1, head_lines + e + 1)))
+        .collect();
+
+    let head = build_head_md(rendered, stats, root, &abs_ranges);
+    let (body, _) = build_body_md(rendered, root, no_markers, Some(&abs_ranges));
+    format!("{head}{body}")
+}
+
+/// Build the Markdown head: the `# Bundle` title, summary line, and the
+/// `## Manifest` listing, followed by a `\n---\n` separator. Each manifest line
+/// optionally gets an inline `  (lines X-Y)` annotation from `ranges[i]`.
+fn build_head_md(
+    rendered: &[Rendered],
+    stats: &Stats,
+    root: &Path,
+    ranges: &[Option<(usize, usize)>],
+) -> String {
     let mut out = String::new();
 
     // Header
@@ -113,40 +177,84 @@ fn render_md(rendered: &[Rendered], stats: &Stats, root: &Path, no_markers: bool
 
     // Manifest
     out.push_str("## Manifest\n");
-    for r in rendered {
+    for (i, r) in rendered.iter().enumerate() {
         let rel = rel_display(&r.path, root);
         match omit_note(&r.content) {
             Some(note) => out.push_str(&format!("{rel}  [{note}]\n")),
-            None => out.push_str(&format!("{rel}\n")),
+            None => match ranges.get(i).and_then(|x| *x) {
+                Some((start, end)) => out.push_str(&format!("{rel}  (lines {start}-{end})\n")),
+                None => out.push_str(&format!("{rel}\n")),
+            },
         }
     }
     out.push_str("\n---\n");
 
-    // Sections
-    for r in rendered {
+    out
+}
+
+/// Build the Markdown body: one `### {path}` section per file. When
+/// `ranges` is `Some`, section headers get an inline `  (lines X-Y)` annotation
+/// drawn from `ranges[i]`.
+///
+/// Returns the body string and a `Vec<Option<(usize, usize)>>` giving the
+/// *0-based, into-the-returned-body* content line range for each file
+/// (`None` for omitted files), regardless of whether ranges were rendered.
+fn build_body_md(
+    rendered: &[Rendered],
+    root: &Path,
+    no_markers: bool,
+    ranges: Option<&[Option<(usize, usize)>]>,
+) -> (String, Vec<Option<(usize, usize)>>) {
+    let mut out = String::new();
+    let mut rel_ranges = Vec::with_capacity(rendered.len());
+
+    for (i, r) in rendered.iter().enumerate() {
         let rel = rel_display(&r.path, root);
-        out.push_str(&format!("\n### {rel}\n"));
+
+        // Track the 0-based body line at which this file's content begins. The
+        // section header and the opening fence line precede the content.
         match &r.content {
             Content::Text(contents) => {
+                let header_line = format!("\n### {rel}");
+                let with_range = match ranges.and_then(|x| x.get(i)).and_then(|x| *x) {
+                    Some((start, end)) => format!("{header_line}  (lines {start}-{end})\n"),
+                    None => format!("{header_line}\n"),
+                };
+                out.push_str(&with_range);
+
                 let lang = language_for(&r.path);
                 let fence = fence_for(contents);
                 out.push_str(&format!("{fence}{lang}\n"));
+
+                // Content begins on the current (0-based) body line.
+                let content_start = count_newlines(&out);
                 out.push_str(contents);
                 if !contents.ends_with('\n') {
                     out.push('\n');
                 }
+                let content_end = count_newlines(&out).saturating_sub(1);
+
                 out.push_str(&format!("{fence}\n"));
+                rel_ranges.push(Some((content_start, content_end)));
             }
 
             other => {
+                let header_line = format!("\n### {rel}\n");
+                out.push_str(&header_line);
                 if !no_markers && let Some(marker) = inline_marker(other) {
                     out.push_str(&format!("> {marker}\n"));
                 }
+                rel_ranges.push(None);
             }
         }
     }
 
-    out
+    (out, rel_ranges)
+}
+
+/// Count the number of `\n` bytes in `s`.
+fn count_newlines(s: &str) -> usize {
+    s.bytes().filter(|&b| b == b'\n').count()
 }
 
 fn render_raw(rendered: &[Rendered], root: &Path, sep: &str, no_markers: bool) -> String {
@@ -314,12 +422,20 @@ mod tests {
         let root = Path::new("proj");
         let rendered = vec![text("proj/src/main.rs", "fn main() {}\n")];
         let stats = compute_stats(&rendered);
-        let out = render(&rendered, &stats, root, Format::Markdown, "----", false);
+        let out = render(
+            &rendered,
+            &stats,
+            root,
+            Format::Markdown,
+            "----",
+            false,
+            true,
+        );
 
         assert!(out.starts_with("# Bundle: proj\n"));
         assert!(out.contains("## Manifest\n"));
-        assert!(out.contains("src/main.rs\n"));
-        assert!(out.contains("### src/main.rs\n"));
+        assert!(out.contains("src/main.rs"));
+        assert!(out.contains("### src/main.rs"));
         assert!(out.contains("```rust\n"));
         assert!(out.contains("fn main() {}\n"));
         assert!(out.contains("```\n"));
@@ -331,7 +447,15 @@ mod tests {
         // No trailing newline in the source content.
         let rendered = vec![text("proj/a.txt", "no newline")];
         let stats = compute_stats(&rendered);
-        let out = render(&rendered, &stats, root, Format::Markdown, "----", false);
+        let out = render(
+            &rendered,
+            &stats,
+            root,
+            Format::Markdown,
+            "----",
+            false,
+            true,
+        );
         assert!(out.contains("no newline\n```\n"));
     }
 
@@ -365,7 +489,15 @@ mod tests {
         let body = "# Doc\n\n```rust\nfn x() {}\n```\n";
         let rendered = vec![text("proj/README.md", body)];
         let stats = compute_stats(&rendered);
-        let out = render(&rendered, &stats, root, Format::Markdown, "----", false);
+        let out = render(
+            &rendered,
+            &stats,
+            root,
+            Format::Markdown,
+            "----",
+            false,
+            true,
+        );
 
         // The outer fence must be longer than the inner 3-backtick run.
         assert!(out.contains("````markdown\n"));
@@ -378,7 +510,7 @@ mod tests {
         let root = Path::new("proj");
         let rendered = vec![text("proj/a.txt", "hello\n")];
         let stats = compute_stats(&rendered);
-        let out = render(&rendered, &stats, root, Format::Raw, "====", false);
+        let out = render(&rendered, &stats, root, Format::Raw, "====", false, false);
         assert_eq!(out, "==== a.txt\nhello\n");
     }
 
@@ -391,11 +523,27 @@ mod tests {
         }];
         let stats = compute_stats(&rendered);
 
-        let with = render(&rendered, &stats, root, Format::Markdown, "----", false);
+        let with = render(
+            &rendered,
+            &stats,
+            root,
+            Format::Markdown,
+            "----",
+            false,
+            true,
+        );
         assert!(with.contains("> [binary file"));
         assert!(with.contains("[binary,")); // manifest note
 
-        let without = render(&rendered, &stats, root, Format::Markdown, "----", true);
+        let without = render(
+            &rendered,
+            &stats,
+            root,
+            Format::Markdown,
+            "----",
+            true,
+            true,
+        );
         assert!(!without.contains("> [binary file"));
         // Manifest note is independent of the no_markers body suppression.
         assert!(without.contains("[binary,"));
@@ -410,12 +558,150 @@ mod tests {
         }];
         let stats = compute_stats(&rendered);
 
-        let with = render(&rendered, &stats, root, Format::Raw, "----", false);
+        let with = render(&rendered, &stats, root, Format::Raw, "----", false, false);
         assert!(with.contains("[file exceeds size cap"));
 
-        let without = render(&rendered, &stats, root, Format::Raw, "----", true);
+        let without = render(&rendered, &stats, root, Format::Raw, "----", true, false);
         assert!(!without.contains("[file exceeds size cap"));
         // Header line with the path is still present.
         assert!(without.contains("---- big.log\n"));
+    }
+
+    #[test]
+    fn markdown_line_numbers_default_on_annotates_manifest_and_section() {
+        let root = Path::new("proj");
+        let rendered = vec![text("proj/a.txt", "hello\n")];
+        let stats = compute_stats(&rendered);
+        let out = render(
+            &rendered,
+            &stats,
+            root,
+            Format::Markdown,
+            "----",
+            false,
+            true,
+        );
+
+        // Both the manifest entry and the section header carry a "(lines X-Y)".
+        assert!(out.contains("a.txt  (lines "));
+        assert!(out.contains("### a.txt  (lines "));
+    }
+
+    #[test]
+    fn markdown_line_numbers_are_accurate_single_file() {
+        let root = Path::new("proj");
+        let rendered = vec![text("proj/a.txt", "hello\n")];
+        let stats = compute_stats(&rendered);
+        let out = render(
+            &rendered,
+            &stats,
+            root,
+            Format::Markdown,
+            "----",
+            false,
+            true,
+        );
+
+        // Split on '\n': element 0 == line 1, so 1-based == index + 1.
+        let lines: Vec<&str> = out.split('\n').collect();
+        let content_line_1based = lines.iter().position(|l| *l == "hello").unwrap() + 1;
+
+        let manifest = lines
+            .iter()
+            .find(|l| l.starts_with("a.txt  (lines"))
+            .expect("manifest range line");
+        assert!(
+            manifest.contains(&format!("(lines {c}-{c})", c = content_line_1based)),
+            "manifest range mismatch: {manifest}"
+        );
+
+        let section = lines
+            .iter()
+            .find(|l| l.starts_with("### a.txt  (lines"))
+            .expect("section range line");
+        assert!(
+            section.contains(&format!("(lines {c}-{c})", c = content_line_1based)),
+            "section range mismatch: {section}"
+        );
+    }
+
+    #[test]
+    fn markdown_line_numbers_are_accurate_multi_file() {
+        let root = Path::new("proj");
+        let rendered = vec![
+            text("proj/a.txt", "hello\n"),
+            text("proj/b.txt", "world\nfoo\n"),
+        ];
+        let stats = compute_stats(&rendered);
+        let out = render(
+            &rendered,
+            &stats,
+            root,
+            Format::Markdown,
+            "----",
+            false,
+            true,
+        );
+
+        let lines: Vec<&str> = out.split('\n').collect();
+        let a_line = lines.iter().position(|l| *l == "hello").unwrap() + 1;
+        let b_start = lines.iter().position(|l| *l == "world").unwrap() + 1;
+        let b_end = lines.iter().position(|l| *l == "foo").unwrap() + 1;
+
+        assert!(out.contains(&format!("a.txt  (lines {a_line}-{a_line})")));
+        assert!(out.contains(&format!("### a.txt  (lines {a_line}-{a_line})")));
+        assert!(out.contains(&format!("b.txt  (lines {b_start}-{b_end})")));
+        assert!(out.contains(&format!("### b.txt  (lines {b_start}-{b_end})")));
+    }
+
+    #[test]
+    fn markdown_no_line_numbers_suppresses_ranges() {
+        let root = Path::new("proj");
+        let rendered = vec![text("proj/a.txt", "hello\n")];
+        let stats = compute_stats(&rendered);
+        let out = render(
+            &rendered,
+            &stats,
+            root,
+            Format::Markdown,
+            "----",
+            false,
+            false,
+        );
+
+        assert!(!out.contains("(lines"));
+        // Plain manifest/section headers are restored.
+        assert!(out.contains("a.txt\n"));
+        assert!(out.contains("### a.txt\n"));
+    }
+
+    #[test]
+    fn markdown_line_numbers_omitted_files_get_no_range() {
+        let root = Path::new("proj");
+        let rendered = vec![
+            text("proj/a.txt", "hello\n"),
+            Rendered {
+                path: PathBuf::from("proj/b.bin"),
+                content: Content::Binary(2048),
+            },
+        ];
+        let stats = compute_stats(&rendered);
+        let out = render(
+            &rendered,
+            &stats,
+            root,
+            Format::Markdown,
+            "----",
+            false,
+            true,
+        );
+
+        // Text file is annotated.
+        assert!(out.contains("a.txt  (lines "));
+        assert!(out.contains("### a.txt  (lines "));
+        // Binary file keeps its omit note and gets no range.
+        assert!(out.contains("b.bin  [binary,"));
+        assert!(!out.contains("b.bin  (lines"));
+        assert!(out.contains("### b.bin\n"));
     }
 }

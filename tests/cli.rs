@@ -270,6 +270,44 @@ fn binary_file_is_detected_and_omitted() {
 }
 
 #[test]
+fn markdown_line_ranges_present_by_default() {
+    let dir = tempdir().unwrap();
+    make_project(dir.path());
+
+    fbundle()
+        .current_dir(dir.path())
+        .args(["-g", "**/*.rs", "-o", "bundle.md"])
+        .assert()
+        .success();
+
+    let body = fs::read_to_string(dir.path().join("bundle.md")).unwrap();
+    // The default Markdown output annotates the manifest and section headers
+    // with an absolute "(lines X-Y)" range for each text file.
+    assert!(body.contains("src/main.rs  (lines "));
+    assert!(body.contains("### src/main.rs  (lines "));
+    assert!(body.contains("src/lib.rs  (lines "));
+    assert!(body.contains("### src/lib.rs  (lines "));
+}
+
+#[test]
+fn no_line_numbers_suppresses_ranges() {
+    let dir = tempdir().unwrap();
+    make_project(dir.path());
+
+    fbundle()
+        .current_dir(dir.path())
+        .args(["-g", "**/*.rs", "--no-line-numbers", "-o", "bundle.md"])
+        .assert()
+        .success();
+
+    let body = fs::read_to_string(dir.path().join("bundle.md")).unwrap();
+    assert!(!body.contains("(lines "));
+    // Plain headers are restored.
+    assert!(body.contains("src/main.rs\n"));
+    assert!(body.contains("### src/main.rs\n"));
+}
+
+#[test]
 fn help_and_version_succeed() {
     fbundle()
         .arg("--help")

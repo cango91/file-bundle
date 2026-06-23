@@ -22,7 +22,9 @@ deterministic**, so two bundles of the same tree are byte-identical and diffable
 - **Deterministic output** — paths are sorted; two runs of the same tree produce
   byte-identical bundles, ideal for diffing snapshots over time.
 - **LLM-friendly Markdown format** (default) — a file manifest plus per-file
-  fenced code blocks with language hints, and a rough token estimate.
+  fenced code blocks with language hints, a rough token estimate, and an
+  absolute `(lines X-Y)` range per file so the bundle is easily
+  searchable/extractable for LLMs.
 - **Pipe-aware** — automatically streams to stdout when piped or redirected; the
   summary goes to stderr so it never pollutes the pipe.
 - **Respects `.gitignore`/`.ignore` and skips hidden files by default** — you get
@@ -98,6 +100,7 @@ fbundle -g '**/*' --no-ignore --hidden
 | `--hidden` | Include dotfiles and other hidden files. |
 | `--max-file-size <SIZE>` | Skip files larger than this (e.g. `512K`, `2M`; default `1M`). |
 | `--no-markers` | Suppress binary/oversize markers in the output body. |
+| `--no-line-numbers` | Suppress the `(lines X-Y)` range indicator the `md` format adds to the manifest and each section header by default. The range gives the absolute, 1-based line span of a file's contents in the bundle, making the single file easily searchable/extractable for LLMs. Ignored for `raw`. |
 | `-v, --verbose` | Print each file as it is processed (to stderr). |
 
 ### Output destination rules
@@ -118,7 +121,12 @@ fbundle -g '**/*' --no-ignore --hidden
    oversize, or unreadable (oversize files are stat'd, never fully read), then
    re-sorted by path for determinism.
 3. **Render** — the body is built in `md` or `raw` form, with a manifest and
-   summary stats (file count, total size, estimated tokens).
+   summary stats (file count, total size, estimated tokens). In `md` mode a
+   two-pass scheme annotates the manifest and each section header with the
+   absolute, 1-based `(lines X-Y)` range of that file's contents in the bundle,
+   so the single file is easily searchable/extractable for LLMs (suppress with
+   `--no-line-numbers`). Because the annotation is always inline, it never adds
+   a line, so the ranges stay exact and the output stays deterministic.
 4. **Emit** — written atomically to a file, or streamed to stdout; the summary
    goes to stdout in file mode and stderr in stream mode.
 
@@ -143,7 +151,7 @@ v0.3.0 is a rewrite and **not a drop-in CLI replacement**. Notable changes:
 
 ## Testing
 
-The suite has **54 tests**: 42 unit tests (in-module) and 12 end-to-end CLI tests
+The suite has **61 tests**: 47 unit tests (in-module) and 14 end-to-end CLI tests
 that drive the compiled binary over temp-dir fixtures.
 
 ```bash
@@ -202,6 +210,18 @@ Contributions are welcome! Please open an issue or a pull request. CI runs
 release build is blocked unless all of those pass.
 
 ## Changelog
+
+### v0.3.2
+
+- **Added per-file line-range indicators (on by default for `md`).** Since the
+  renderer already works in passes, it now annotates the manifest and each
+  section header with the absolute, 1-based `(lines X-Y)` span of that file's
+  contents inside the bundle — e.g. `### src/main.rs  (lines 12-15)`. This makes
+  the single bundled file easily searchable and extractable for LLM/agentic
+  workflows. The range is computed via a two-pass scheme (build the body
+  range-free, count the head's line count, then inject absolute ranges) and is
+  exact because the annotation is always inline and never adds a line. Suppress
+  with `--no-line-numbers`. The `raw` format is unaffected.
 
 ### v0.3.1
 

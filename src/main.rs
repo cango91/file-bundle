@@ -94,6 +94,7 @@ fn run(args: Cli) -> ExitCode {
         args.format,
         &sep,
         args.no_markers,
+        !args.no_line_numbers,
     );
 
     // 7. Emit (atomic for files, direct for streams).

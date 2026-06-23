@@ -79,6 +79,8 @@ Accepts suffixes like \"512K\", \"2M\" (default: \"1M\"). Suffixes are decimal
 
 const HELP_NO_MARKERS: &str = "Suppress markers (binary or size exceeded) in the output.";
 
+const HELP_NO_LINE_NUMBERS: &str = "Suppress the \"(lines X-Y)\" range indicator that the Markdown\nformat adds to the manifest and each section header by default. The range gives\nthe absolute, 1-based line span of the file's contents in the bundle, making the\nsingle file easily searchable/extractable for LLMs. Ignored for the raw format.";
+
 const HELP_V: &str = "Print each file as it is processed (to stderr).";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -150,6 +152,9 @@ pub struct Cli {
 
     #[arg(long, default_value_t = false, help = HELP_NO_MARKERS)]
     pub no_markers: bool,
+
+    #[arg(long, default_value_t = false, help = HELP_NO_LINE_NUMBERS)]
+    pub no_line_numbers: bool,
 
     #[arg(short = 'v', long, default_value_t = false, help = HELP_V)]
     pub verbose: bool,
