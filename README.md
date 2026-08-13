@@ -37,6 +37,11 @@ deterministic**, so two bundles of the same tree are byte-identical and diffable
 - **Robust file handling** — binary files are detected and skipped with a marker;
   a configurable `--max-file-size` cap skips (without reading) oversized files.
 - **Glob include/exclude** — multiple `-g` patterns, with `!`-prefixed exclusions.
+- **Unpacking** — `fbundle unpack` restores a Markdown bundle back into a
+  directory tree: paths are validated (no absolute paths or `..` escapes),
+  existing files are never overwritten without `--force`, writes are atomic,
+  and `--dry-run` prints the full plan without touching disk. Ideal for
+  applying LLM-edited bundles back to a real tree.
 - **Legacy `raw` format** retained for scripting, with a customizable separator.
 
 ## Installation
@@ -55,11 +60,16 @@ The compiled binary is at `target/release/fbundle`.
 ## Usage
 
 ```
-fbundle [OPTIONS]
+fbundle [PACK OPTIONS]                 (same as `fbundle pack`)
+fbundle pack [PACK OPTIONS]
+fbundle unpack <BUNDLE> [UNPACK OPTIONS]
 ```
 
 With no arguments, `fbundle` snapshots the current directory (honoring
-`.gitignore`) into `./file_bundle.md`.
+`.gitignore`) into `./file_bundle.md`. Since v0.4, `fbundle` has two
+subcommands — `pack` (the default; a bare `fbundle [OPTIONS]` behaves exactly
+like `fbundle pack [OPTIONS]`, so v0.3 command lines keep working) and
+`unpack` (restore a Markdown bundle into a directory tree).
 
 ### Examples
 
@@ -81,9 +91,18 @@ fbundle -g '**/*.py' -o dump.txt --format raw -f '----'
 
 # Include everything, even ignored and hidden files
 fbundle -g '**/*' --no-ignore --hidden
+
+# Preview restoring a bundle, writing nothing
+fbundle unpack file_bundle.md --dry-run
+
+# Restore a bundle into a directory tree
+fbundle unpack file_bundle.md -d /tmp/restored
+
+# Round-trip a tree through a pipe
+fbundle -s proj | fbundle unpack - -d /tmp/copy
 ```
 
-### Options
+### Options (pack)
 
 | Flag | Description |
 | --- | --- |
@@ -110,6 +129,65 @@ fbundle -g '**/*' --no-ignore --hidden
 3. Neither, and stdout is a terminal → write `<out-dir>/<name>.<ext>`.
 4. Neither, and stdout is piped/redirected → stream to stdout.
 
+## Unpacking a bundle
+
+`fbundle unpack` is the inverse of packing: it parses a **Markdown** bundle
+(the default format) and restores every text file in it, recreating the
+directory structure under `--out-dir`. This is what makes a bundle a two-way
+artifact: edit it (by hand, or have an LLM edit it), dry-run to validate, then
+apply it back to a real tree.
+
+```
+fbundle unpack <BUNDLE> [OPTIONS]
+```
+
+`<BUNDLE>` is a bundle file, or `-` to read from stdin (e.g.
+`fbundle -s proj | fbundle unpack - -d out`).
+
+### Options (unpack)
+
+| Flag | Description |
+| --- | --- |
+| `-d, --out-dir <DIR>` | Directory to restore files into (default: `.`). |
+| `--dry-run` | Parse, validate, and print the write plan without writing anything. |
+| `--force` | Overwrite files that already exist. Without it, unpack aborts before writing anything if any target exists. |
+| `-v, --verbose` | Print each file as it is written (to stderr). |
+
+### Safety and validation
+
+- **Path validation** — every path in the bundle must be relative and stay
+  inside `--out-dir`; absolute paths, `..`/`\`/`:` components, and duplicates
+  are rejected before anything is written. Treat bundles as untrusted input.
+- **No silent overwrites** — existing files abort the run unless `--force` is
+  given; each file is still written atomically (temp file + rename).
+- **Cross-checks** — the manifest and the `(lines X-Y)` annotations are
+  re-verified against the actual content. Mismatches (e.g. an LLM-edited
+  bundle whose line ranges no longer add up) produce **warnings**, not
+  errors: extraction always follows the fenced content, which is the source
+  of truth.
+- **Dry run** — `--dry-run` runs the full parse/validate/plan pipeline and
+  prints every file that would be created or overwritten, plus entries that
+  cannot be restored. It exits non-zero on malformed or unsafe bundles.
+
+### Round-trip fidelity
+
+- Only the Markdown format can be unpacked; `raw` bundles are refused with a
+  clear message.
+- Entries omitted at pack time (binary, oversize, unreadable) are not
+  restorable and are reported as such.
+- A source file *without* a trailing newline round-trips *with* one — on the
+  page, "no trailing newline" is indistinguishable from one trailing newline
+  before the closing fence.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success. |
+| 1 | Nothing to do: pack matched no files, or the bundle has no restorable entries. |
+| 3 | I/O failure: walk/read/write errors, or unpack refused to overwrite existing files without `--force`. |
+| 4 | Unpack validation failure: malformed bundle (not Markdown format, truncated fence), unsafe paths, or duplicate paths. |
+
 ## How it works
 
 1. **Walk** — `src_dir` is traversed with the [`ignore`](https://crates.io/crates/ignore)
@@ -133,6 +211,12 @@ fbundle -g '**/*' --no-ignore --hidden
 > The token count is a rough estimate (~chars/4), not an exact tokenization for
 > any specific model.
 
+**Unpacking** reverses the Markdown pipeline: parse the head and manifest,
+scan the body for `### {path}` sections, and extract each fenced block
+byte-exactly (the dynamic fence length from v0.3.1 makes the closing fence
+unambiguous). A pure planning phase validates paths, duplicates, and overwrite
+conflicts — this is also what `--dry-run` runs — before any file is written.
+
 ## Migrating from v0.2.x
 
 v0.3.0 is a rewrite and **not a drop-in CLI replacement**. Notable changes:
@@ -151,7 +235,7 @@ v0.3.0 is a rewrite and **not a drop-in CLI replacement**. Notable changes:
 
 ## Testing
 
-The suite has **61 tests**: 47 unit tests (in-module) and 14 end-to-end CLI tests
+The suite has **93 tests**: 69 unit tests (in-module) and 24 end-to-end CLI tests
 that drive the compiled binary over temp-dir fixtures.
 
 ```bash
@@ -170,14 +254,19 @@ cargo llvm-cov --open   # HTML report
 What's covered:
 
 - **Unit:** separator/`\n` handling, path-relativization, byte-size parsing, the
-  CLI definition and conflicts, file classification (text/binary/oversize/
-  unreadable), walk behavior (globs, ignore rules, hidden files, prior-bundle
-  exclusion, deterministic ordering), Markdown/raw rendering and markers, stats/
-  token estimation, target resolution, and atomic writes.
+  CLI definition and conflicts (including the subcommand structure), file
+  classification (text/binary/oversize/unreadable), walk behavior (globs, ignore
+  rules, hidden files, prior-bundle exclusion, deterministic ordering),
+  Markdown/raw rendering and markers, stats/token estimation, target resolution,
+  atomic writes, bundle parsing (render→parse round-trips, nested fences, edited
+  bundles, truncation), and unpack planning (path safety, duplicates, overwrite
+  policy).
 - **Integration:** default Markdown output, `.gitignore`/hidden behavior,
   determinism (byte-identical reruns), self-reference safety, stdout streaming
   (summary kept off the pipe), the `raw` format and separator unescaping, exit
-  codes (no-match → exit 1), and binary/oversize handling.
+  codes (no-match → exit 1), binary/oversize handling, pack/unpack round-trips,
+  dry-run purity, overwrite refusal and `--force`, unsafe-path rejection,
+  stdin unpacking, and `fbundle` ≡ `fbundle pack` equivalence.
 
 ## Performance
 
@@ -210,6 +299,32 @@ Contributions are welcome! Please open an issue or a pull request. CI runs
 release build is blocked unless all of those pass.
 
 ## Changelog
+
+### v0.4.0
+
+- **Added `fbundle unpack`, the inverse of packing.** Unpack parses a
+  Markdown bundle and restores its files into a directory tree, recreating
+  the structure under `-d/--out-dir`. The CLI is now organized into
+  subcommands — `pack` and `unpack` — with `pack` as the default: a bare
+  `fbundle [OPTIONS]` behaves exactly like `fbundle pack [OPTIONS]`, so v0.3
+  command lines keep working unchanged. Unpack highlights:
+  - **Safe by default** — bundle paths are validated (no absolute paths, no
+    `..` escapes, no duplicates), existing files abort the run unless
+    `--force` is given, and every file is written atomically.
+  - **`--dry-run`** — runs the full parse/validate/plan pipeline and prints
+    every file that would be created or overwritten, without touching disk.
+    Designed for checking hand- or LLM-edited bundles before applying them.
+  - **Cross-checking** — the manifest and `(lines X-Y)` annotations are
+    re-verified against actual content; mismatches warn but never block,
+    since the fenced content is the source of truth.
+  - **Stdin input** — `fbundle unpack -` reads from stdin, closing the loop
+    with pack's streaming: `fbundle -s proj | fbundle unpack - -d copy`.
+  - Omitted entries (binary/oversize) are reported as not restorable; the
+    `raw` format is refused with a clear message. Round-trip caveat: a file
+    without a trailing newline round-trips with one (documented in
+    [Unpacking a bundle](#unpacking-a-bundle)).
+  - New exit code **4** for unpack validation failures (malformed bundle,
+    unsafe paths, duplicates); see [Exit codes](#exit-codes).
 
 ### v0.3.2
 

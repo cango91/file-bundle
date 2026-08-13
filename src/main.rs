@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -5,23 +6,34 @@ use bytesize::ByteSize;
 
 mod cli;
 mod output;
+mod parse;
 mod read;
 mod render;
+mod unpack;
 mod walk;
 
-use cli::Cli;
+use cli::{Cli, Commands, PackArgs, UnpackArgs};
 use output::Target;
 use read::Content;
 
 /// Default separator for the legacy `raw` format when `-f` is not given.
 const DEFAULT_RAW_SEP: &str = "----";
 
+/// Exit code when the bundle is malformed, unsafe, or fails validation.
+/// (0 = success, 1 = nothing to do, 3 = I/O error — see `run`.)
+const EXIT_INVALID_BUNDLE: u8 = 4;
+
 fn main() -> ExitCode {
-    let args = Cli::parse_args();
-    run(args)
+    let Cli { command, pack } = Cli::parse_args();
+    match command {
+        // Bare `fbundle [OPTIONS]` packs, exactly like `fbundle pack`.
+        None => run_pack(pack),
+        Some(Commands::Pack(p)) => run_pack(p),
+        Some(Commands::Unpack(u)) => run_unpack(u),
+    }
 }
 
-fn run(args: Cli) -> ExitCode {
+fn run_pack(args: PackArgs) -> ExitCode {
     // 1. Resolve where output goes (explicit flag always wins over tty sniff).
     let ext = args.resolved_ext();
     let target = output::resolve_target(
@@ -138,6 +150,118 @@ fn run(args: Cli) -> ExitCode {
         }
     }
 
+    ExitCode::SUCCESS
+}
+
+fn run_unpack(args: UnpackArgs) -> ExitCode {
+    // 1. Read the bundle text: a file, or stdin for '-'.
+    let input = if args.bundle.as_os_str() == "-" {
+        let mut buf = String::new();
+        if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
+            eprintln!("error:   could not read bundle from <stdin>: {e}");
+            return ExitCode::from(3);
+        }
+        buf
+    } else {
+        match std::fs::read_to_string(&args.bundle) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!(
+                    "error:   could not read bundle {}: {e}",
+                    args.bundle.display()
+                );
+                return ExitCode::from(3);
+            }
+        }
+    };
+
+    // 2. Parse the Markdown structure (the body is the source of truth).
+    let parsed = match parse::parse_bundle(&input) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error:   {e}");
+            return ExitCode::from(EXIT_INVALID_BUNDLE);
+        }
+    };
+
+    // 3. Cross-check the manifest and declared line ranges. Warnings only —
+    //    a hand- or LLM-edited bundle is a legitimate input.
+    if args.verbose {
+        eprintln!("  bundle root: {}", parsed.root);
+    }
+    for w in parse::validate(&parsed) {
+        eprintln!("warning: {w}");
+    }
+
+    // 4. Plan: path safety, duplicates, overwrite policy. In dry-run mode we
+    //    plan as if forced so existing files are *reported*, not fatal.
+    let (plans, omitted) = match unpack::plan(&parsed, &args.out_dir, args.force || args.dry_run) {
+        Ok(v) => v,
+        Err(e) => {
+            let code = match &e {
+                unpack::UnpackError::NothingToExtract { .. } => 1,
+                unpack::UnpackError::ExistingFiles(_) => 3,
+                _ => EXIT_INVALID_BUNDLE,
+            };
+            eprintln!("error:   {e}");
+            return ExitCode::from(code);
+        }
+    };
+
+    // 5a. Dry run: print the plan, write nothing.
+    if args.dry_run {
+        println!("unpack plan for {} (dry run; nothing written):", args.bundle.display());
+        for p in &plans {
+            let action = if p.overwrite { "overwrite" } else { "create   " };
+            println!("  {action}  {}  ({})", p.rel, ByteSize::b(p.bytes()));
+        }
+        println!(
+            "{} files would be restored into {}",
+            plans.len(),
+            args.out_dir.display()
+        );
+        let conflicts = plans.iter().filter(|p| p.overwrite).count();
+        if conflicts > 0 && !args.force {
+            println!(
+                "{conflicts} of them already exist and would be overwritten (requires --force)"
+            );
+        }
+        if !omitted.is_empty() {
+            println!(
+                "{} entries omitted in the bundle are not restorable:",
+                omitted.len()
+            );
+            for o in &omitted {
+                println!("  {o}");
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    // 5b. Write the tree.
+    if args.verbose {
+        for p in &plans {
+            eprintln!("  {}  ({})", p.rel, ByteSize::b(p.bytes()));
+        }
+    }
+    if let Err(e) = unpack::execute(&plans) {
+        eprintln!(
+            "error:   could not write into {}: {e}",
+            args.out_dir.display()
+        );
+        return ExitCode::from(3);
+    }
+    println!(
+        "unpacked {} files into {}",
+        plans.len(),
+        args.out_dir.display()
+    );
+    if !omitted.is_empty() {
+        println!(
+            "{} entries omitted in the bundle are not restorable",
+            omitted.len()
+        );
+    }
     ExitCode::SUCCESS
 }
 

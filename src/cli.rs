@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use bytesize::ByteSize;
-use clap::{Parser, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 const LONG_ABOUT: &str = "
 fbundle — Bundle a codebase into one deterministic, portable snapshot.
@@ -16,7 +16,9 @@ files — so pointing it at a project gives you the source, not .git, build
 artifacts, or dependencies. Use --no-ignore and --hidden to override.
 
 USAGE:
-    fbundle [OPTIONS] ...
+    fbundle [OPTIONS] ...          (packs; same as `fbundle pack [OPTIONS]`)
+    fbundle pack [OPTIONS] ...
+    fbundle unpack <BUNDLE> [OPTIONS]
 
 EXAMPLES:
     Snapshot a Rust project (ignores target/, .git/, etc. automatically):
@@ -38,6 +40,15 @@ EXAMPLES:
 
     Include everything, even ignored and hidden files:
         fbundle -g '**/*' --no-ignore --hidden
+
+    Preview restoring a bundle (no files written):
+        fbundle unpack file_bundle.md --dry-run
+
+    Restore a bundle into a directory tree:
+        fbundle unpack file_bundle.md -d /tmp/restored
+
+    Round-trip through a pipe:
+        fbundle -s proj | fbundle unpack - -d /tmp/copy
 
 NOTES:
     The token count in the summary is a rough estimate (~chars/4), not an
@@ -83,6 +94,24 @@ const HELP_NO_LINE_NUMBERS: &str = "Suppress the \"(lines X-Y)\" range indicator
 
 const HELP_V: &str = "Print each file as it is processed (to stderr).";
 
+const HELP_UNPACK_BUNDLE: &str = "The Markdown bundle to read. Use '-' to read from stdin
+(e.g. `fbundle -s proj | fbundle unpack - -d out`).";
+
+const HELP_UNPACK_OUTDIR: &str = "Directory to restore files into (default: current directory).
+Every path in the bundle must stay inside this directory; absolute paths and
+'..' components are rejected.";
+
+const HELP_DRY_RUN: &str = "Parse and validate the bundle and print the write plan, but do not
+write anything. Existing files are reported as 'would be overwritten' rather
+than being fatal; the exit code is non-zero only if the bundle is malformed
+or unsafe.";
+
+const HELP_FORCE: &str = "Overwrite files that already exist in the output directory.
+Without this flag, unpack aborts before writing anything if any target file
+already exists.";
+
+const HELP_UNPACK_V: &str = "Print each file as it is written (to stderr).";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Format {
     #[value(name = "raw")]
@@ -111,9 +140,34 @@ fn parse_bytesize(s: &str) -> Result<ByteSize, String> {
     author = "Can Göloğlu",
     version,
     about = "Bundle a codebase into one deterministic, portable snapshot.",
-    long_about = LONG_ABOUT
+    long_about = LONG_ABOUT,
+    args_conflicts_with_subcommands = true
 )]
 pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Commands>,
+
+    /// Root-level pack arguments, so a bare `fbundle [OPTIONS]` behaves exactly
+    /// like `fbundle pack [OPTIONS]`.
+    #[command(flatten)]
+    pub pack: PackArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Bundle a directory tree into one file (the default when no subcommand
+    /// is given).
+    Pack(PackArgs),
+    /// Restore the files from a Markdown bundle into a directory tree.
+    Unpack(UnpackArgs),
+}
+
+/// Arguments for packing a tree into a bundle (the default operation).
+///
+/// Derives `Parser` (which also provides `Args`) so it can be used flattened at
+/// the root, as a subcommand payload, and parsed standalone in tests.
+#[derive(Debug, Parser)]
+pub struct PackArgs {
     #[arg(short = 'g', long, help = HELP_G)]
     pub src_globs: Vec<String>,
 
@@ -160,16 +214,37 @@ pub struct Cli {
     pub verbose: bool,
 }
 
-impl Cli {
-    pub fn parse_args() -> Self {
-        <Cli as Parser>::parse()
-    }
-
+impl PackArgs {
     /// The output file extension to use when -o is absent.
     pub fn resolved_ext(&self) -> String {
         self.ext
             .clone()
             .unwrap_or_else(|| self.format.default_ext().to_string())
+    }
+}
+
+/// Arguments for unpacking a Markdown bundle back into a directory tree.
+#[derive(Debug, Args)]
+pub struct UnpackArgs {
+    #[arg(help = HELP_UNPACK_BUNDLE)]
+    pub bundle: PathBuf,
+
+    #[arg(short = 'd', long, default_value = ".", help = HELP_UNPACK_OUTDIR)]
+    pub out_dir: PathBuf,
+
+    #[arg(long, default_value_t = false, help = HELP_DRY_RUN)]
+    pub dry_run: bool,
+
+    #[arg(long, default_value_t = false, help = HELP_FORCE)]
+    pub force: bool,
+
+    #[arg(short = 'v', long, default_value_t = false, help = HELP_UNPACK_V)]
+    pub verbose: bool,
+}
+
+impl Cli {
+    pub fn parse_args() -> Self {
+        <Cli as Parser>::parse()
     }
 }
 
@@ -193,20 +268,20 @@ mod tests {
 
     #[test]
     fn resolved_ext_uses_explicit_then_format_default() {
-        let mut cli = Cli::parse_from(["fbundle"]);
+        let mut pack = PackArgs::parse_from(["fbundle"]);
         // Default format is md.
-        assert_eq!(cli.resolved_ext(), "md");
+        assert_eq!(pack.resolved_ext(), "md");
 
-        cli.format = Format::Raw;
-        assert_eq!(cli.resolved_ext(), "txt");
+        pack.format = Format::Raw;
+        assert_eq!(pack.resolved_ext(), "txt");
 
-        cli.ext = Some("dump".to_string());
-        assert_eq!(cli.resolved_ext(), "dump");
+        pack.ext = Some("dump".to_string());
+        assert_eq!(pack.resolved_ext(), "dump");
     }
 
     #[test]
     fn parses_multiple_globs_and_flags() {
-        let cli = Cli::parse_from([
+        let pack = PackArgs::parse_from([
             "fbundle",
             "-g",
             "**/*.rs",
@@ -215,15 +290,67 @@ mod tests {
             "--no-ignore",
             "--hidden",
         ]);
-        assert_eq!(cli.src_globs, vec!["**/*.rs", "!**/target/**"]);
-        assert!(cli.no_ignore);
-        assert!(cli.hidden);
+        assert_eq!(pack.src_globs, vec!["**/*.rs", "!**/target/**"]);
+        assert!(pack.no_ignore);
+        assert!(pack.hidden);
     }
 
     #[test]
     fn stdout_and_output_conflict() {
-        let res = Cli::try_parse_from(["fbundle", "--stdout", "-o", "out.md"]);
+        let res = PackArgs::try_parse_from(["fbundle", "--stdout", "-o", "out.md"]);
         assert!(res.is_err(), "--stdout and -o must conflict");
+    }
+
+    #[test]
+    fn bare_invocation_is_pack_with_root_args() {
+        let cli = Cli::parse_from(["fbundle", "-g", "**/*.rs"]);
+        assert!(cli.command.is_none());
+        assert_eq!(cli.pack.src_globs, vec!["**/*.rs"]);
+    }
+
+    #[test]
+    fn pack_subcommand_parses() {
+        let cli = Cli::parse_from(["fbundle", "pack", "-g", "**/*.rs"]);
+        match cli.command {
+            Some(Commands::Pack(p)) => assert_eq!(p.src_globs, vec!["**/*.rs"]),
+            other => panic!("expected pack subcommand, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unpack_subcommand_parses() {
+        let cli = Cli::parse_from([
+            "fbundle",
+            "unpack",
+            "bundle.md",
+            "-d",
+            "out",
+            "--dry-run",
+            "--force",
+        ]);
+        match cli.command {
+            Some(Commands::Unpack(u)) => {
+                assert_eq!(u.bundle, PathBuf::from("bundle.md"));
+                assert_eq!(u.out_dir, PathBuf::from("out"));
+                assert!(u.dry_run);
+                assert!(u.force);
+            }
+            other => panic!("expected unpack subcommand, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn root_pack_args_conflict_with_subcommand() {
+        // Mixing root-level pack flags with a subcommand is rejected, so an
+        // invocation can never be silently half-pack/half-unpack.
+        let res = Cli::try_parse_from(["fbundle", "-g", "**/*.rs", "unpack", "b.md"]);
+        assert!(res.is_err(), "root pack args must conflict with a subcommand");
+    }
+
+    #[test]
+    fn pack_flags_rejected_inside_unpack() {
+        let res = Cli::try_parse_from(["fbundle", "unpack", "b.md", "--format", "raw"]);
+        assert!(res.is_err(), "pack-only flags must not parse under unpack");
     }
 
     #[test]
