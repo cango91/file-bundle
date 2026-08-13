@@ -46,8 +46,12 @@ deterministic**, so two bundles of the same tree are byte-identical and diffable
 
 ## Installation
 
-You need Rust and Cargo (the project uses the 2024 edition; Rust 1.85+). Get them
-from [rustup.rs](https://rustup.rs/).
+Prebuilt binaries for Linux (x86_64), macOS (Apple Silicon), and Windows
+(x86_64) are attached to every
+[GitHub Release](https://github.com/cango91/file-bundle/releases) since v0.4.1.
+
+To build from source, you need Rust and Cargo (the project uses the 2024
+edition; Rust 1.85+). Get them from [rustup.rs](https://rustup.rs/).
 
 ```bash
 git clone https://github.com/cango91/file-bundle.git
@@ -299,6 +303,16 @@ Contributions are welcome! Please open an issue or a pull request. CI runs
 release build is blocked unless all of those pass.
 
 ## Changelog
+
+### v0.4.1
+
+- **Automated releases.** New GitHub Actions pipeline
+  ([`.github/workflows/release.yml`](.github/workflows/release.yml)): pushing a
+  `v*` tag runs the full quality gate (`cargo fmt --check`,
+  `cargo clippy -- -D warnings`, `cargo test`) and, only if it passes, builds
+  release binaries for Linux (x86_64), macOS (Apple Silicon), and Windows
+  (x86_64) and publishes them as assets on a GitHub Release for that tag.
+  No code changes.
 
 ### v0.4.0
 
