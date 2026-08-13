@@ -210,9 +210,16 @@ fn run_unpack(args: UnpackArgs) -> ExitCode {
 
     // 5a. Dry run: print the plan, write nothing.
     if args.dry_run {
-        println!("unpack plan for {} (dry run; nothing written):", args.bundle.display());
+        println!(
+            "unpack plan for {} (dry run; nothing written):",
+            args.bundle.display()
+        );
         for p in &plans {
-            let action = if p.overwrite { "overwrite" } else { "create   " };
+            let action = if p.overwrite {
+                "overwrite"
+            } else {
+                "create   "
+            };
             println!("  {action}  {}  ({})", p.rel, ByteSize::b(p.bytes()));
         }
         println!(

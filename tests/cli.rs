@@ -349,13 +349,21 @@ fn unpack_roundtrip_restores_tree() {
 
     let dest = tempdir().unwrap();
     fbundle()
-        .args(["unpack", bundle.to_str().unwrap(), "-d", dest.path().to_str().unwrap()])
+        .args([
+            "unpack",
+            bundle.to_str().unwrap(),
+            "-d",
+            dest.path().to_str().unwrap(),
+        ])
         .assert()
         .success()
         .stdout(predicate::str::contains("unpacked 3 files"));
 
     // Hidden .gitignore and ignored files never made it into the bundle.
-    assert_eq!(tree_paths(dest.path()), vec!["README.md", "src/lib.rs", "src/main.rs"]);
+    assert_eq!(
+        tree_paths(dest.path()),
+        vec!["README.md", "src/lib.rs", "src/main.rs"]
+    );
     assert_eq!(
         fs::read_to_string(dest.path().join("src/main.rs")).unwrap(),
         "fn main() {\n    println!(\"hi\");\n}\n"
@@ -422,7 +430,13 @@ fn unpack_refuses_overwrite_without_force() {
 
     // With --force it restores the original contents.
     fbundle()
-        .args(["unpack", bundle_arg.as_str(), "-d", dest_arg.as_str(), "--force"])
+        .args([
+            "unpack",
+            bundle_arg.as_str(),
+            "-d",
+            dest_arg.as_str(),
+            "--force",
+        ])
         .assert()
         .success();
     assert_eq!(
@@ -453,7 +467,10 @@ fn unpack_rejects_unsafe_paths() {
         .stderr(predicate::str::contains("unsafe path"));
 
     assert!(!dest.exists());
-    assert!(!dir.path().join("evil.rs").exists(), "must not escape the output dir");
+    assert!(
+        !dir.path().join("evil.rs").exists(),
+        "must not escape the output dir"
+    );
 }
 
 #[test]
@@ -511,14 +528,19 @@ fn unpack_warns_on_edited_bundle_but_extracts_actual_content() {
     // the declared line ranges. Unpack must warn but still extract faithfully.
     let src = tempdir().unwrap();
     make_project(src.path());
-    let bundle = pack_to_string(src.path())
-        .replacen("a + b }\n", "a + b }\n// added by an editor\n", 1);
+    let bundle =
+        pack_to_string(src.path()).replacen("a + b }\n", "a + b }\n// added by an editor\n", 1);
     let edited = src.path().join("edited.md");
     fs::write(&edited, bundle).unwrap();
 
     let dest = tempdir().unwrap();
     fbundle()
-        .args(["unpack", edited.to_str().unwrap(), "-d", dest.path().to_str().unwrap()])
+        .args([
+            "unpack",
+            edited.to_str().unwrap(),
+            "-d",
+            dest.path().to_str().unwrap(),
+        ])
         .assert()
         .success()
         .stderr(predicate::str::contains("warning"));
@@ -541,7 +563,12 @@ fn unpack_pins_trailing_newline_caveat() {
 
     let dest = tempdir().unwrap();
     fbundle()
-        .args(["unpack", bundle.to_str().unwrap(), "-d", dest.path().to_str().unwrap()])
+        .args([
+            "unpack",
+            bundle.to_str().unwrap(),
+            "-d",
+            dest.path().to_str().unwrap(),
+        ])
         .assert()
         .success();
 

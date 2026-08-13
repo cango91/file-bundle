@@ -67,7 +67,10 @@ impl fmt::Display for ParseError {
                  manifest, or separator); the raw format cannot be unpacked"
             ),
             ParseError::TruncatedSection { path } => {
-                write!(f, "section '{path}' opens a code fence that is never closed")
+                write!(
+                    f,
+                    "section '{path}' opens a code fence that is never closed"
+                )
             }
         }
     }
@@ -120,7 +123,10 @@ pub fn parse_bundle(input: &str) -> Result<ParsedBundle, ParseError> {
         let (path, declared_range) = split_range_annotation(&line[4..]);
         let path = path.to_string();
 
-        match lines.get(i + 1).and_then(|l| fence_opener(l.trim_end_matches('\r'))) {
+        match lines
+            .get(i + 1)
+            .and_then(|l| fence_opener(l.trim_end_matches('\r')))
+        {
             Some(n) => {
                 // Text section: content runs until the closing fence.
                 let content_start = i + 2;

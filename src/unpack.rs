@@ -177,11 +177,7 @@ pub fn execute(plans: &[WritePlan]) -> io::Result<()> {
 /// rejected outright (Windows separator tricks) and `:` as well (Windows
 /// drive-relative paths like `C:foo`).
 fn is_safe_rel_path(p: &str) -> bool {
-    if p.is_empty()
-        || p.starts_with('/')
-        || p.contains('\\')
-        || p.contains(':')
-        || p.contains('\0')
+    if p.is_empty() || p.starts_with('/') || p.contains('\\') || p.contains(':') || p.contains('\0')
     {
         return false;
     }

@@ -344,7 +344,10 @@ mod tests {
         // Mixing root-level pack flags with a subcommand is rejected, so an
         // invocation can never be silently half-pack/half-unpack.
         let res = Cli::try_parse_from(["fbundle", "-g", "**/*.rs", "unpack", "b.md"]);
-        assert!(res.is_err(), "root pack args must conflict with a subcommand");
+        assert!(
+            res.is_err(),
+            "root pack args must conflict with a subcommand"
+        );
     }
 
     #[test]
