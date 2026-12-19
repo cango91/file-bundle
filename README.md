@@ -2,7 +2,7 @@
 
 [![Rust CI](https://github.com/cango91/file-bundle/actions/workflows/rust.yml/badge.svg)](https://github.com/cango91/file-bundle/actions/workflows/rust.yml)
 [![codecov](https://codecov.io/gh/cango91/file-bundle/branch/main/graph/badge.svg)](https://codecov.io/gh/cango91/file-bundle)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MIT + NOCLAUDE](https://img.shields.io/badge/license-MIT%20%2B%20NOCLAUDE-blue.svg)](LICENSE)
 ![Rust 2024](https://img.shields.io/badge/rust-2024_edition-orange.svg)
 
 **fbundle** bundles a codebase into a single, deterministic, portable snapshot —
@@ -376,6 +376,6 @@ release build is blocked unless all of those pass.
 
 ## License
 
-This project is licensed under the MIT License — see the [LICENSE](LICENSE) file
+This project is licensed under the MIT + NOCLAUDE License — see the [LICENSE](LICENSE) file
 for details.
 
